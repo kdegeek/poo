@@ -2386,7 +2386,7 @@ fn backups_cmd(ctx: &Ctx, out: &Out, cmd: BackupsCmd) -> R {
             if out.json {
                 emit(out, &json!({"backups": list, "total_bytes": total, "dir": backup::dir(), "budget_bytes": ctx.cfg.backup.max_backup_bytes, "auto_prune_days": ctx.cfg.backup.auto_prune_days}));
             } else if list.is_empty() {
-                println!("No backups. poo saves small ignored files, stashes and rescue branches here before removing worktrees.");
+                println!("No backups. poo saves ignored config files and data, stashes and rescue branches here before removing worktrees.");
             } else {
                 render::backups(&list, total, &ctx.cfg.backup);
             }

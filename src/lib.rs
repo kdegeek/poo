@@ -14,6 +14,7 @@ pub mod fsevents;
 pub mod fsutil;
 pub mod growth;
 pub mod hooks;
+pub mod ignored;
 pub mod mcp;
 pub mod ops;
 pub mod render;

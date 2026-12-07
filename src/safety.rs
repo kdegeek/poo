@@ -337,6 +337,7 @@ pub fn loosens_with(old: &Config, new: &Config, cat: &Catalog) -> Vec<String> {
     let (ob, nb) = (&old.backup, &new.backup);
     for (on, off, what) in [
         (ob.config_files, nb.config_files, "turns off backups of ignored config files"),
+        (ob.ignored_data, nb.ignored_data, "turns off backups of ignored data no rule explains"),
         (ob.stash_dirty, nb.stash_dirty, "turns off stashing uncommitted work"),
         (ob.rescue_branches, nb.rescue_branches, "turns off rescue branches"),
     ] {

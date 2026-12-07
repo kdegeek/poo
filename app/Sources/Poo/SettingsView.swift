@@ -568,10 +568,14 @@ struct SafetySettings: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Largest file to copy")
-                        Text("Bigger ignored files are usually build output or data that can be regenerated.").textStyle(.caption).foregroundStyle(.secondary)
+                        Text("Bigger ignored files count as data, below.").textStyle(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .disabled(cfg.config_files == false)
+
+                toggle("ignored_data", cfg.ignored_data ?? false,
+                       "Copy ignored data no rule explains before removing a worktree",
+                       "Run output, notes and saves git ignores; off, they go with the worktree. On, a worktree with more than the backup limit (50 MB) stays until you remove it yourself.")
 
                 toggle("stash_dirty", cfg.stash_dirty ?? true,
                        "Stash uncommitted work before a forced worktree removal",

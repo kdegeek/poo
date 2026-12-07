@@ -171,7 +171,11 @@ pub struct SetupState {
 pub struct BackupConfig {
     /// Copy small ignored files (.env, Local.xcconfig) before removing a worktree.
     pub config_files: bool,
-    /// Largest single file copied.
+    /// Opt-in: copy ignored folders and large ignored files no rule explains (run output,
+    /// notes, saves) before removing a worktree; one that holds more than `max_total_bytes`
+    /// stays. Off (default): removal erases them, as `git worktree remove` does.
+    pub ignored_data: bool,
+    /// Largest single file copied as a config file.
     pub max_file_bytes: u64,
     /// Most copied per worktree.
     pub max_total_bytes: u64,
@@ -193,6 +197,7 @@ impl Default for BackupConfig {
     fn default() -> Self {
         Self {
             config_files: true,
+            ignored_data: false,
             max_file_bytes: 1_000_000,
             max_total_bytes: 50_000_000,
             stash_dirty: true,
@@ -426,7 +431,8 @@ pub const KEYS: &[(&str, &str)] = &[
     ("scan.pr_lookup", "Ask GitHub through `gh` whether a worktree's pull request merged (default on; answers cached)."),
     ("scan.max_depth / scan.exclude / scan.min_item_bytes / scan.fresh_seconds / scan.cache_minutes", "How deep and where poo walks, the smallest item shown, how long a report is reused before it updates from the file-change journal, and how long it is reused when a full walk would be needed."),
     ("backup.config_files", "Copy small ignored files (.env, Local.xcconfig) before removing a worktree (default on)."),
-    ("backup.max_file_bytes / backup.max_total_bytes", "Largest file and most per worktree copied (1 MB / 50 MB)."),
+    ("backup.ignored_data", "Copy ignored folders and large ignored files no rule explains (run output, notes, saves) before removing a worktree (default off: they are erased with it). A worktree holding more than max_total_bytes of them then stays, except with --dangerously-include-protected, which erases them."),
+    ("backup.max_file_bytes / backup.max_total_bytes", "Largest config file, and most copied per worktree in all (1 MB / 50 MB)."),
     ("backup.stash_dirty", "Stash uncommitted work before an --include-in-use worktree removal (default on; off refuses it, except --dangerously-include-protected, which discards the work)."),
     ("backup.rescue_branches", "Save detached commits to a poo/ branch before removing (default on)."),
     ("backup.use_trash", "Move deleted folders to the Trash instead of deleting (default off)."),

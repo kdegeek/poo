@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// What Poo saved before cleaning: ignored config files, stashes of uncommitted work and
+/// What Poo saved before cleaning: ignored config files and data, stashes of uncommitted work and
 /// rescue branches. Kept until you prune them (or the auto-prune setting does).
 struct BackupsView: View {
     @Environment(Store.self) private var store

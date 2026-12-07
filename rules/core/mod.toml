@@ -112,7 +112,7 @@ max_cost = "none"
 id = "stale"
 name = "Not in use"
 order = 20
-description = "Everything nothing is using right now: old or orphaned builds, landed worktrees, and builds of checkouts you moved on from. No data is touched; you rebuild only if you go back."
+description = "Everything nothing is using right now: old or orphaned builds, landed worktrees, and builds of checkouts you moved on from. Removing a worktree also erases what git ignores in it (backup.ignored_data backs up what no rule explains); you rebuild only if you go back."
 tiers = ["junk", "cold", "idle"]
 max_cost = "redownload"
 

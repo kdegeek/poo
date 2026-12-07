@@ -175,7 +175,12 @@ first (review), kept (protected).
 ## Backups
 
 Before removing a worktree poo copies small ignored files (`.env`, `Local.xcconfig`) into a
-dated folder (`~/.local/state/poo/backups/2026-11-15/194407-<name>`), stashes uncommitted
+dated folder (`~/.local/state/poo/backups/2026-11-15/194407-<name>`). Other ignored content
+goes with the worktree. With `backup.ignored_data = true` (off by default) poo also copies
+ignored folders and large ignored files no artifact rule calls build output (run output,
+notes, saves); together they must fit in `backup.max_total_bytes` (50 MB), and a worktree
+holding more stays (risk `ignored-data`) until `--dangerously-include-protected` erases it,
+so give recurring tool or scratch folders a rule in your mod. It also stashes uncommitted
 work when you chose `--include-in-use`, and saves detached commits to a `poo/` branch.
 Every one is recorded: `poo backups` lists them, `poo backups restore <id>` copies files
 back, `poo backups prune <id>|--older-than 30d` removes them. File backups have a budget

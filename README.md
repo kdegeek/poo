@@ -125,6 +125,8 @@ Schedules and the low-disk guard stop at `idle` by default. Nothing automatic ev
 - Nothing is deleted until you confirm it or turn on a schedule or hook.
 - Worktrees are backed up first: uncommitted work is stashed, detached commits saved to a
   branch, small ignored files like `.env` copied aside. `poo backups` restores them.
+  Other ignored files go with the worktree; `backup.ignored_data = true` backs up the ones
+  no rule explains (run output, notes) too.
 - poo skips projects with a running build or agent, never deletes through a symlink or
   outside your home and temp folders, and never touches `.ssh`, Keychains or iCloud Drive.
 - Every clean is logged (`poo history`).

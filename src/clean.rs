@@ -676,7 +676,7 @@ fn unreachable_head(item: &Item) -> Result<Option<String>, String> {
 /// What a worktree holds now that removing it would lose for good, whatever the report said:
 /// checkouts inside it (a clone in vendor/, an agent's worktree, a submodule) go with it, and
 /// poo cannot stash or rescue their work. Refused below danger mode; warnings in it.
-fn worktree_admit(item: &Item, opts: &CleanOptions, procs_list: &[Proc]) -> Result<Vec<String>, String> {
+fn worktree_admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &[Proc]) -> Result<Vec<String>, String> {
     let mode = opts.mode;
     let mut warnings = vec![];
     // In use since the scan: an agent, editor or shell opened in it, or a commit, checkout
@@ -719,12 +719,47 @@ fn worktree_admit(item: &Item, opts: &CleanOptions, procs_list: &[Proc]) -> Resu
         }
         Err(e) => warnings.push(format!("nested-checkout: could not check for checkouts inside it ({})", e)),
     }
+    // Ignored data no rule explains that the backup cannot take (backup.ignored_data on).
+    if let Some(listing) = opts.backup.ignored_data.then(|| git::ignored_listing(wt)).flatten() {
+        let (_, data) = worktree_ignored(wt, &listing, cat, &opts.backup)?;
+        if let Some(e) = data_refusal(&data, &opts.backup) {
+            if mode < RiskLevel::Danger {
+                return Err(format!("{} (needs --dangerously-include-protected, which erases them)", e));
+            }
+            warnings.push(format!("ignored-data: erases {}", e.trim_start_matches("holds ")));
+        }
+    }
     Ok(warnings)
+}
+
+/// A worktree's ignored content worth keeping: the small files the config backup copies
+/// (backup.config_files), and the data no rule explains, counted up to what is left of
+/// backup.max_total_bytes. The data is counted even when backup.ignored_data is off.
+fn worktree_ignored(wt: &Path, listing: &[u8], cat: &Catalog, b: &crate::config::BackupConfig) -> Result<(Vec<PathBuf>, crate::ignored::IgnoredData), String> {
+    let small = if b.config_files { git::small_ignored_files_in(wt, listing, b.max_file_bytes)? } else { vec![] };
+    let small_bytes: u64 = small.iter().filter_map(|f| std::fs::symlink_metadata(wt.join(f)).ok()).map(|m| m.len()).sum();
+    let limit = b.max_total_bytes.saturating_sub(small_bytes);
+    let explained = |p: &Path| crate::ignored::explained_by_rules(cat, p);
+    let data = crate::ignored::unexplained(wt, listing, b.max_file_bytes, limit, &explained);
+    Ok((small, data))
+}
+
+/// Why ignored data keeps a worktree: backup.ignored_data is on and it does not fit. Off,
+/// nothing keeps it: removal erases it, as `git worktree remove` does.
+fn data_refusal(data: &crate::ignored::IgnoredData, b: &crate::config::BackupConfig) -> Option<String> {
+    if !b.ignored_data || !data.over {
+        return None;
+    }
+    Some(format!(
+        "holds {} of ignored files no rule explains ({}), more than backup.max_total_bytes lets poo back up",
+        data.size(b.max_total_bytes),
+        data.describe()
+    ))
 }
 
 /// Removes a linked worktree while keeping everything recoverable. Returns whether part of it
 /// is still being erased in the background.
-fn remove_worktree(item: &Item, opts: &CleanOptions, notes: &mut Vec<String>) -> Result<bool, String> {
+fn remove_worktree(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<String>) -> Result<bool, String> {
     let mode = opts.mode;
     let cfgb = &opts.backup;
     let repo = item.repo.clone().ok_or("worktree has no repo")?;
@@ -736,19 +771,33 @@ fn remove_worktree(item: &Item, opts: &CleanOptions, notes: &mut Vec<String>) ->
     } else {
         label
     };
-    // What git ignores here, read once: the backup takes its small files, step 4 its folders.
+    // What git ignores here, read once: the backup takes its small files and the data no
+    // rule explains, step 4 its folders.
     let ignored = git::ignored_listing(wt);
-    // 1. Copy small ignored files (.env, Local.xcconfig...) that removal would delete.
-    if cfgb.config_files {
+    // 1. Copy what removal would delete for good: small ignored files (.env, Local.xcconfig...)
+    // and ignored folders and files no rule calls build output (run output, notes, saves).
+    if cfgb.config_files || cfgb.ignored_data {
         let listing = ignored.as_deref().ok_or("could not list ignored files for backup")?;
-        let small = git::small_ignored_files_in(wt, listing, cfgb.max_file_bytes)?;
-        if !small.is_empty() {
+        let (small, data) = worktree_ignored(wt, listing, cat, cfgb)?;
+        let mut files = small.clone();
+        match data_refusal(&data, cfgb) {
+            Some(e) if mode < RiskLevel::Danger => return Err(format!("{} (needs --dangerously-include-protected, which erases them)", e)),
+            Some(e) => notes.push(format!("erased {}", e.trim_start_matches("holds "))),
+            None if cfgb.ignored_data => files.extend(data.files.iter().cloned()),
+            None if !data.is_empty() => notes.push(format!(
+                "erased {} of ignored files no rule explains ({}); backup.ignored_data saves them",
+                data.size(cfgb.max_total_bytes),
+                data.describe()
+            )),
+            None => {}
+        }
+        if !files.is_empty() {
             let dest = crate::backup::new_folder(&label).map_err(|e| format!("could not create worktree backup: {}", e))?;
-            let total = copy_ignored_files(wt, &dest, &small, cfgb.max_total_bytes).map_err(|e| {
+            let total = copy_ignored_files(wt, &dest, &files, cfgb.max_total_bytes).map_err(|e| {
                 let _ = std::fs::remove_dir_all(&dest);
                 format!("could not back up ignored files: {}", e)
             })?;
-            let copied = small.len() as u64;
+            let copied = files.len() as u64;
             let b = crate::backup::record(crate::backup::Backup {
                 id: String::new(),
                 at: now(),
@@ -764,7 +813,14 @@ fn remove_worktree(item: &Item, opts: &CleanOptions, notes: &mut Vec<String>) ->
                 exists: true,
             })
             .map_err(|e| format!("could not record worktree backup: {}", e))?;
-            notes.push(format!("backed up {} to {} (backup {})", crate::util::plural(copied, "ignored config file"), tilde(&dest), b.id));
+            let mut what = vec![];
+            if !small.is_empty() {
+                what.push(crate::util::plural(small.len() as u64, "ignored config file"));
+            }
+            if files.len() > small.len() {
+                what.push(format!("{} of ignored data ({})", crate::util::bytes(data.bytes), data.describe()));
+            }
+            notes.push(format!("backed up {} to {} (backup {})", what.join(" and "), tilde(&dest), b.id));
         }
     }
     let has = |tag: &str| item.risks.iter().any(|r| r.tag == tag);
@@ -951,7 +1007,7 @@ fn perform(item: &Item, cat: &Catalog, opts: &CleanOptions, notes: &mut Vec<Stri
             Ok(freed)
         }
         ActionKind::WorktreeRemove => {
-            *erasing = remove_worktree(item, opts, notes)?;
+            *erasing = remove_worktree(item, cat, opts, notes)?;
             Ok(None)
         }
     }
@@ -1118,7 +1174,7 @@ pub fn admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &[Proc
         warnings.push(format!("app-running: {}", e));
     }
     if item.action.kind == ActionKind::WorktreeRemove {
-        warnings.extend(worktree_admit(item, opts, procs_list)?);
+        warnings.extend(worktree_admit(item, cat, opts, procs_list)?);
     }
     Ok(warnings)
 }

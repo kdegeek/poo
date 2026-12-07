@@ -569,6 +569,7 @@ struct BackupList: Codable {
 /// `[backup]` in config.toml. Defaults mirror the CLI's.
 struct BackupConfig: Codable, Equatable {
     var config_files: Bool? = true
+    var ignored_data: Bool? = false
     var max_file_bytes: UInt64? = 1_000_000
     var max_total_bytes: UInt64? = 50_000_000
     var max_backup_bytes: UInt64? = 2_000_000_000
