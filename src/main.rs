@@ -1413,7 +1413,7 @@ fn real_main(cli: Cli) -> R {
                     check_bucket(&ctx.cat, b)?;
                 }
                 let f = Filter { buckets: bucket, tags: tag, ..Default::default() };
-                let adm = Admission { mode, max_tier: Some(mt.unwrap_or(Tier::Warm)) };
+                let adm = Admission { mode, max_tier: Some(mt.unwrap_or(Tier::Warm)), ..Default::default() };
                 ops::make_plan(&ctx, &r, &p, target, &f, adm).map_err(|e| CliError::new("not_found", 3, e.to_string()))?.items
             } else {
                 return Err(CliError::new("usage", 2, "pass item ids or --plan").hint("poo plan stale shows what --plan stale would clean"));

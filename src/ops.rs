@@ -89,7 +89,8 @@ const IDS_FRESH_SECS: i64 = 120;
 
 /// Re-applies classification-independent changes (plans) to a cached report after config edits.
 pub fn refresh_plans(ctx: &Ctx, r: &mut Report) {
-    r.plans = plan::summaries(&ctx.cat, r);
+    let allowed = crate::clean::safe_configured_roots(&ctx.cfg.roots);
+    r.plans = plan::summaries_with_roots(&ctx.cat, r, &allowed);
 }
 
 pub fn overview(r: &Report) -> Value {
@@ -176,13 +177,16 @@ pub fn resolve_ids(r: &Report, keys: &[String]) -> Result<Vec<Item>> {
 
 /// A plan as `clean` would run it with `adm` (mode and tier limit): items it would refuse
 /// are left out, so the plan's total is what that clean frees.
-pub fn make_plan(ctx: &Ctx, r: &Report, id: &str, target: Option<u64>, f: &Filter, adm: plan::Admission) -> Result<PlanResult> {
+pub fn make_plan(ctx: &Ctx, r: &Report, id: &str, target: Option<u64>, f: &Filter, mut adm: plan::Admission) -> Result<PlanResult> {
     let p = ctx.cat.plan(id).ok_or_else(|| {
         anyhow!("unknown plan `{}`; plans: {}", id, ctx.cat.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", "))
     })?;
     let mut p = p.clone();
     if target.is_some() {
         p.greedy = true;
+    }
+    if adm.allowed_roots.is_empty() && !ctx.cfg.roots.is_empty() {
+        adm.allowed_roots = crate::clean::safe_configured_roots(&ctx.cfg.roots);
     }
     Ok(plan::evaluate(&p, r, f, target, &ctx.cat, adm))
 }

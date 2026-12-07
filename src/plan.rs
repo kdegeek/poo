@@ -82,18 +82,20 @@ pub struct PlanResult {
     pub items: Vec<Item>,
 }
 
-/// What the clean that follows a plan accepts: its mode and tier limit. A plan keeps only
-/// items `clean` would admit with the same flags, so its total is what that clean frees.
-#[derive(Debug, Clone, Copy)]
+/// What the clean that follows a plan accepts: its mode, tier limit, and explicitly
+/// configured external dev roots. A plan keeps only items `clean` would admit with the
+/// same flags, so its total is what that clean frees.
+#[derive(Debug, Clone)]
 pub struct Admission {
     pub mode: RiskLevel,
     pub max_tier: Option<Tier>,
+    pub allowed_roots: Vec<std::path::PathBuf>,
 }
 
 impl Default for Admission {
     /// `poo clean --plan` without flags: risk-free items up to `warm`.
     fn default() -> Self {
-        Self { mode: RiskLevel::Standard, max_tier: Some(Tier::Warm) }
+        Self { mode: RiskLevel::Standard, max_tier: Some(Tier::Warm), allowed_roots: vec![] }
     }
 }
 
@@ -101,8 +103,12 @@ impl Admission {
     pub fn mode(mode: RiskLevel) -> Self {
         Self { mode, ..Default::default() }
     }
+    pub fn with_roots(mut self, allowed_roots: Vec<std::path::PathBuf>) -> Self {
+        self.allowed_roots = allowed_roots;
+        self
+    }
     pub fn admits(&self, cat: &Catalog, i: &Item) -> bool {
-        crate::clean::admit_static(i, cat, self.mode, self.max_tier).is_ok()
+        crate::clean::admit_static_with_roots(i, cat, self.mode, self.max_tier, &self.allowed_roots).is_ok()
     }
 }
 
@@ -205,10 +211,15 @@ pub fn drop_nested(items: Vec<Item>) -> Vec<Item> {
 }
 
 pub fn summaries(cat: &Catalog, report: &Report) -> Vec<PlanSummary> {
+    summaries_with_roots(cat, report, &[])
+}
+
+pub fn summaries_with_roots(cat: &Catalog, report: &Report, allowed_roots: &[std::path::PathBuf]) -> Vec<PlanSummary> {
     cat.plans
         .iter()
         .map(|p| {
-            let r = evaluate(p, report, &Filter::default(), None, cat, Admission::default());
+            let adm = Admission::default().with_roots(allowed_roots.to_vec());
+            let r = evaluate(p, report, &Filter::default(), None, cat, adm);
             PlanSummary {
                 id: p.id.clone(),
                 name: p.name.clone(),

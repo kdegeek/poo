@@ -533,7 +533,7 @@ pub fn run(ctx: &Ctx, s: &Schedule, dry_run: bool) -> Result<RunRecord> {
     // Schedules and the guard clean no further than `safety.auto_max_tier`, whatever the plan
     // says: what nothing is using goes first, and items in use stay.
     let mut cap = ctx.cfg.safety.auto_tier();
-    let adm = |t: Tier| crate::plan::Admission { mode: RiskLevel::Standard, max_tier: Some(t) };
+    let adm = |t: Tier| crate::plan::Admission { mode: RiskLevel::Standard, max_tier: Some(t), ..Default::default() };
     let mut plan = crate::ops::make_plan(ctx, &report, &s.plan, target, &filter, adm(cap))?;
     // Unless that is not enough: a guard still below its trigger after cleaning everything up
     // to the cap is a disk about to fill, and builds failing for lack of space cost more than

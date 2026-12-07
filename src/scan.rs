@@ -1490,7 +1490,8 @@ fn build_report(
         report_only_bytes: items_report_only_bytes,
         growth: None,
     };
-    report.plans = crate::plan::summaries(cat, &report);
+    let allowed = crate::clean::safe_configured_roots(&cfg.roots);
+    report.plans = crate::plan::summaries_with_roots(cat, &report, &allowed);
     report
 }
 
