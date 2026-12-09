@@ -1,21 +1,23 @@
-//! Configured dev roots outside `$HOME` (e.g. projects on an external SSD) are cleanable
-//! in standard mode while keeping every floor invariant intact. Read-only: deletes nothing.
+//! Roots the user configured on an external volume are the one place outside home and temp
+//! that standard mode cleans in, with every other floor check intact. A test cannot mount a
+//! volume, so the floor gets a sandbox root injected the way `safe_configured_roots` would
+//! hand it over; `clean::on_external_volume` has its own unit test. Deletes nothing.
 //! One test: env vars are process-wide.
 
 use poo::catalog;
-use poo::clean::{floor_check, floor_check_with_roots, safe_configured_roots};
+use poo::clean::{floor_check_rule, safe_configured_roots};
 use poo::config::Config;
 use poo::model::*;
-use poo::plan::{evaluate, summaries_with_roots, Admission, Filter};
+use poo::plan::{evaluate, summaries, Admission, Filter};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-fn item(path: &str, rule: &str) -> Item {
+fn item(path: &std::path::Path) -> Item {
     Item {
         id: "ext-1".into(),
-        path: path.into(),
+        path: path.to_string_lossy().into(),
         name: "target".into(),
-        rule: rule.into(),
+        rule: "rust.target".into(),
         bucket: "build".into(),
         group: "Rust".into(),
         tags: vec!["rust".into()],
@@ -42,31 +44,28 @@ fn item(path: &str, rule: &str) -> Item {
 }
 
 #[test]
-fn configured_external_roots_allow_standard_clean_and_keep_floor_intact() {
-    // Place the sandbox under /tmp (canonicalized) and point HOME & TMPDIR at sibling
-    // subdirectories so `ext_root` is genuinely outside `$HOME`, `$TMPDIR`, and Darwin user cache.
+fn configured_external_roots_clean_in_standard_mode_and_keep_the_floor() {
+    // A sandbox outside the (fake) home and temp folders, as an external volume would be.
     let raw_base = PathBuf::from(format!("/tmp/poo-ext-roots-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&raw_base);
     std::fs::create_dir_all(&raw_base).unwrap();
     let base = std::fs::canonicalize(&raw_base).unwrap();
-
     let fake_home = base.join("home");
     let fake_tmp = base.join("tmp");
-    let ext_root = base.join("external-ssd/Projects");
-    let proj_dir = ext_root.join("my-app");
-    let artifact = proj_dir.join("target");
-    let env_file = proj_dir.join(".env.local");
-    let ssh_dir = proj_dir.join(".ssh/keys");
-    let git_artifact = proj_dir.join("fake-target");
-    let link_path = proj_dir.join("target-link");
-
+    let root = base.join("Storage/dev");
+    let proj = root.join("my-app");
+    let artifact = proj.join("target");
+    let env_file = proj.join(".env.local");
+    let ssh_dir = proj.join(".ssh/keys");
+    let git_artifact = proj.join("fake-target");
+    let link = proj.join("target-link");
     std::fs::create_dir_all(&fake_home).unwrap();
     std::fs::create_dir_all(&fake_tmp).unwrap();
     std::fs::create_dir_all(&artifact).unwrap();
     std::fs::write(&env_file, b"SECRET=1").unwrap();
     std::fs::create_dir_all(&ssh_dir).unwrap();
     std::fs::create_dir_all(git_artifact.join(".git")).unwrap();
-    std::os::unix::fs::symlink(&artifact, &link_path).unwrap();
+    std::os::unix::fs::symlink(&artifact, &link).unwrap();
 
     let prev_home = std::env::var_os("HOME");
     let prev_tmp = std::env::var_os("TMPDIR");
@@ -75,114 +74,64 @@ fn configured_external_roots_allow_standard_clean_and_keep_floor_intact() {
     std::env::remove_var("POO_CLEAN_ONLY_UNDER");
     std::env::set_var("POO_NO_TELEMETRY", "1");
 
-    let art_s = artifact.to_string_lossy().to_string();
-    let root_s = ext_root.to_string_lossy().to_string();
-    let proj_s = proj_dir.to_string_lossy().to_string();
-
-    // 1. Without configured roots, standard & force modes refuse with actionable hint.
-    let err = floor_check(&item(&art_s, "rust.target"), Some(RuleKind::Artifact), false, RiskLevel::Standard)
-        .expect_err("external path without configured root must be refused in standard mode");
-    assert!(err.contains("outside your home"), "unexpected error: {}", err);
-    assert!(err.contains("poo roots add"), "missing roots add hint: {}", err);
-    assert!(floor_check(&item(&art_s, "rust.target"), Some(RuleKind::Artifact), false, RiskLevel::Force).is_err());
-
-    // 2. safe_configured_roots keeps the external root and drops system, shallow, and home paths.
-    let configured = safe_configured_roots(&[
-        root_s.clone(),
-        "/".into(),
-        "/Volumes".into(),
-        "/System".into(),
-        "/usr".into(),
-        "/Library".into(),
-        fake_home.to_string_lossy().to_string(),
-        base.to_string_lossy().to_string(),
-    ]);
-    assert_eq!(configured, vec![ext_root.clone()]);
-
-    // 3. Artifact >= 2 levels under configured external root passes in Standard mode.
-    let ok = floor_check_with_roots(
-        &item(&art_s, "rust.target"),
-        Some(RuleKind::Artifact),
-        false,
-        RiskLevel::Standard,
-        &configured,
-    );
-    assert!(ok.is_ok(), "expected external root artifact to pass: {:?}", ok);
-
-    // 4. Configured root itself and direct children (depth < 2) are refused.
-    assert!(
-        floor_check_with_roots(&item(&root_s, "rust.target"), Some(RuleKind::Artifact), false, RiskLevel::Standard, &configured)
-            .unwrap_err()
-            .contains("configured dev root")
-    );
-    assert!(
-        floor_check_with_roots(&item(&proj_s, "rust.target"), Some(RuleKind::Artifact), false, RiskLevel::Standard, &configured)
-            .unwrap_err()
-            .contains("too close")
-    );
-
-    // 5. Protected paths, .env, symlinks, and .git artifacts inside an external root stay refused.
-    assert!(
-        floor_check_with_roots(
-            &item(&env_file.to_string_lossy(), "rust.target"),
-            Some(RuleKind::Artifact),
-            false,
-            RiskLevel::Danger,
-            &configured,
-        )
-        .unwrap_err()
-        .contains("env file")
-    );
-    assert!(
-        floor_check_with_roots(
-            &item(&ssh_dir.to_string_lossy(), "rust.target"),
-            Some(RuleKind::Artifact),
-            false,
-            RiskLevel::Danger,
-            &configured,
-        )
-        .unwrap_err()
-        .contains("protected")
-    );
-    assert!(
-        floor_check_with_roots(
-            &item(&link_path.to_string_lossy(), "rust.target"),
-            Some(RuleKind::Artifact),
-            false,
-            RiskLevel::Danger,
-            &configured,
-        )
-        .unwrap_err()
-        .contains("symlink")
-    );
-    assert!(
-        floor_check_with_roots(
-            &item(&git_artifact.to_string_lossy(), "rust.target"),
-            Some(RuleKind::Artifact),
-            false,
-            RiskLevel::Force,
-            &configured,
-        )
-        .unwrap_err()
-        .contains(".git")
-    );
-
-    // 6. System paths cannot be bypassed even if passed directly in allowed_roots.
-    let bad_roots = vec![PathBuf::from("/"), PathBuf::from("/System"), PathBuf::from("/Library")];
-    assert!(
-        floor_check_with_roots(
-            &item("/System/Library/Caches", "fake.rule"),
-            Some(RuleKind::Path),
-            false,
-            RiskLevel::Danger,
-            &bad_roots,
-        )
-        .unwrap_err()
-        .contains("system folder")
-    );
-
-    // 7. Plan evaluation and summaries admit external-root items when configured, omit when not.
     let cat = catalog::load(&Config::default());
+    let rule = cat.rule("rust.target");
+    let allowed = vec![root.clone()];
+    let check = |p: &std::path::Path, mode, roots: &[PathBuf]| floor_check_rule(&item(p), rule, mode, roots);
+
+    // Only roots on a mounted non-boot volume count: the sandbox (boot disk, outside home and
+    // temp) and system folders are dropped, as is the boot disk reached through /Volumes.
+    let mut tries: Vec<String> = vec![root.to_string_lossy().into(), base.to_string_lossy().into(), fake_home.to_string_lossy().into()];
+    tries.extend(["/", "/Volumes", "/opt", "/opt/homebrew", "/usr/local", "/private/var", "/Library", "/Users/Shared"].map(String::from));
+    for v in std::fs::read_dir("/Volumes").into_iter().flatten().flatten() {
+        if std::fs::canonicalize(v.path()).map_or(false, |c| c == PathBuf::from("/")) {
+            tries.push(v.path().join("Users").to_string_lossy().into());
+            tries.push(v.path().join("private/tmp").to_string_lossy().into());
+        }
+    }
+    assert_eq!(safe_configured_roots(&tries), Vec::<PathBuf>::new(), "{:?}", tries);
+
+    // Without the root: refused below danger, with a hint only on /Volumes paths.
+    for mode in [RiskLevel::Standard, RiskLevel::Force] {
+        let e = check(&artifact, mode, &[]).unwrap_err();
+        assert!(e.contains("outside your home"), "{}", e);
+    }
+    // A root that is not ours does not help either.
+    assert!(check(&artifact, RiskLevel::Standard, &[base.join("other")]).is_err());
+
+    // With it: standard mode cleans two or more levels below it, without a warning.
+    assert_eq!(check(&artifact, RiskLevel::Standard, &allowed), Ok(vec![]));
+
+    // The root and its direct children stay out, in every mode and any letter case.
+    for mode in [RiskLevel::Standard, RiskLevel::Danger] {
+        assert!(check(&root, mode, &allowed).unwrap_err().contains("configured dev root"));
+        assert!(check(&proj, mode, &allowed).unwrap_err().contains("configured dev root"));
+        // The item's own name is not canonicalized, so this one keeps its case.
+        let upper = root.parent().unwrap().join("DEV");
+        if std::fs::symlink_metadata(&upper).is_ok() {
+            assert!(check(&upper, mode, &allowed).unwrap_err().contains("configured dev root"));
+        }
+    }
+    // Only an exact prefix allows. Folders above the item are canonicalized (macOS returns the
+    // case on disk), so a case variant passes exactly when it resolves into the root.
+    let variant = PathBuf::from(artifact.to_string_lossy().replace("/Storage/dev/", "/STORAGE/dev/"));
+    if std::fs::symlink_metadata(&variant).is_ok() {
+        let resolves = std::fs::canonicalize(variant.parent().unwrap()).unwrap().starts_with(&root);
+        let r = check(&variant, RiskLevel::Standard, &allowed);
+        assert_eq!(r.is_ok(), resolves, "{:?}", r);
+    }
+
+    // Protected paths, env files, symlinks and folders with .git stay refused inside the root.
+    assert!(check(&env_file, RiskLevel::Danger, &allowed).unwrap_err().contains("env file"));
+    assert!(check(&ssh_dir, RiskLevel::Danger, &allowed).unwrap_err().contains("protected"));
+    assert!(check(&link, RiskLevel::Danger, &allowed).unwrap_err().contains("symlink"));
+    assert!(check(&git_artifact, RiskLevel::Force, &allowed).unwrap_err().contains(".git"));
+
+    // System folders hold even when one is passed as a root.
+    let bad = [PathBuf::from("/"), PathBuf::from("/System"), PathBuf::from("/Library")];
+    assert!(check(std::path::Path::new("/System/Library/Caches"), RiskLevel::Danger, &bad).is_err());
+
+    // Plans count the item only with the root, so their totals match what clean frees.
     let stale = cat.plan("stale").expect("stale plan");
     let report = Report {
         schema: SCHEMA,
@@ -190,26 +139,24 @@ fn configured_external_roots_allow_standard_clean_and_keep_floor_intact() {
         scanned_at: 0,
         duration_ms: 0,
         disk: DiskInfo { total: 1000, free: 500, used: 500 },
-        roots: vec![root_s],
+        roots: vec![root.to_string_lossy().into()],
         total_bytes: 1024,
         buckets: vec![],
         plans: vec![],
         projects: vec![],
-        items: vec![item(&art_s, "rust.target")],
+        items: vec![item(&artifact)],
         warnings: vec![],
         detected: vec![],
         rule_hits: BTreeMap::new(),
         report_only_bytes: 0,
         growth: None,
     };
-    let without = evaluate(stale, &report, &Filter::default(), None, &cat, Admission::default());
-    assert_eq!(without.count, 0);
-    let with = evaluate(stale, &report, &Filter::default(), None, &cat, Admission::default().with_roots(configured.clone()));
-    assert_eq!(with.count, 1);
-    let sums = summaries_with_roots(&cat, &report, &configured);
-    assert_eq!(sums.iter().find(|p| p.id == "stale").unwrap().count, 1);
+    assert_eq!(evaluate(stale, &report, &Filter::default(), None, &cat, Admission::default()).count, 0);
+    let adm = Admission { allowed_roots: &allowed, ..Default::default() };
+    assert_eq!(evaluate(stale, &report, &Filter::default(), None, &cat, adm).count, 1);
+    assert_eq!(summaries(&cat, &report, &allowed).iter().find(|p| p.id == "stale").unwrap().count, 1);
+    assert_eq!(summaries(&cat, &report, &[]).iter().find(|p| p.id == "stale").unwrap().count, 0);
 
-    // Restore env and clean sandbox.
     match prev_home {
         Some(v) => std::env::set_var("HOME", v),
         None => std::env::remove_var("HOME"),

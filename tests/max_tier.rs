@@ -25,13 +25,13 @@ fn an_explicit_tier_limit_holds_in_every_mode() {
     let idle = item(&dir, Tier::Idle);
     let hot = item(&dir, Tier::Hot);
     for mode in [RiskLevel::Standard, RiskLevel::Force, RiskLevel::Danger] {
-        let e = clean::admit_static(&idle, &cat, mode, Some(Tier::Cold)).expect_err(mode.as_str());
+        let e = clean::admit_static(&idle, &cat, mode, Some(Tier::Cold), &[]).expect_err(mode.as_str());
         assert!(e.contains("limit"), "{}", e);
-        assert!(clean::admit_static(&idle, &cat, mode, Some(Tier::Idle)).is_ok(), "{}", mode.as_str());
+        assert!(clean::admit_static(&idle, &cat, mode, Some(Tier::Idle), &[]).is_ok(), "{}", mode.as_str());
     }
     // The default limit: --include-in-use takes items in use.
-    assert!(clean::admit_static(&hot, &cat, RiskLevel::Standard, Some(Tier::Warm)).is_err());
-    assert!(clean::admit_static(&hot, &cat, RiskLevel::Force, Some(Tier::Warm)).is_ok());
+    assert!(clean::admit_static(&hot, &cat, RiskLevel::Standard, Some(Tier::Warm), &[]).is_err());
+    assert!(clean::admit_static(&hot, &cat, RiskLevel::Force, Some(Tier::Warm), &[]).is_ok());
     // `--max-tier auto --include-in-use` from an agent on its own: its limit holds, even warm.
     let opts = CleanOptions { mode: RiskLevel::Force, max_tier: Some(Tier::Warm), unattended: true, dry_run: true, ..Default::default() };
     let e = clean::admit(&hot, &cat, &opts, &[]).unwrap_err();

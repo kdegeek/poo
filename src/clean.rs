@@ -37,8 +37,7 @@ pub struct CleanOptions {
     pub unattended: bool,
     /// `scan.hot_minutes`: a worktree with git activity this recent is in use.
     pub hot_minutes: u64,
-    /// Explicitly configured user roots (`config.roots`, canonicalized and safety-checked)
-    /// that live outside `$HOME` (e.g. external SSDs). Never populated from mods or detection.
+    /// The user's configured roots on external volumes (`safe_configured_roots`).
     pub allowed_roots: Vec<PathBuf>,
 }
 
@@ -278,44 +277,52 @@ pub fn report_only_message(item: &Item) -> String {
     }
 }
 
-/// Whether a canonicalized path is safe to treat as a user-configured external dev root.
-/// Refuses critical/system paths, `/usr` (outside `/usr/local`), shallow mounts (`/` or `/Volumes`),
-/// and `$HOME` or its parents/children (home paths are already governed by the home check).
-fn is_safe_external_root(r: &Path, h: &Path) -> bool {
-    let lower = |x: &Path| PathBuf::from(x.to_string_lossy().to_lowercase());
-    let (rl, hl) = (lower(r), lower(h));
-    if r.components().count() < 3 {
-        return false;
-    }
-    let under_usr = rl.starts_with("/usr") && !rl.starts_with("/usr/local");
-    let critical = CRITICAL.iter().any(|c| rl == lower(Path::new(c)))
-        || CRITICAL_TREES.iter().any(|c| rl.starts_with(lower(Path::new(c))))
-        || under_usr;
-    if critical {
-        return false;
-    }
-    if r == h || h.starts_with(r) || r.starts_with(h) || rl == hl || hl.starts_with(&rl) || rl.starts_with(&hl) {
-        return false;
-    }
-    true
+/// Whether `canon`, a canonical path on device `dev`, lies inside a mounted volume other than
+/// the boot disk: `/Volumes/<name>/<folder>...` (exact case) on a device that is none of
+/// `boot_devs`. `/Volumes/Macintosh HD` links to `/`, so it canonicalizes away and fails here.
+pub fn on_external_volume(canon: &Path, dev: u64, boot_devs: &[u64]) -> bool {
+    use std::path::Component::{Normal, ParentDir, RootDir};
+    let c: Vec<_> = canon.components().collect();
+    c.len() >= 4
+        && c[0] == RootDir
+        && c[1] == Normal(OsStr::new("Volumes"))
+        && c[2..].iter().all(|x| matches!(x, Normal(_)))
+        && !c.contains(&ParentDir)
+        && !boot_devs.contains(&dev)
 }
 
-/// Canonicalizes explicitly configured user `config.roots` entries that live outside `$HOME`
-/// (such as projects on an external SSD) and filters out any system, shallow, or home paths.
-/// Mod roots and auto-detected roots must never be passed here.
+/// The user's own `config.roots` that sit on an external volume (see `on_external_volume`),
+/// canonicalized: the single place outside home and temp that standard mode cleans in. Only
+/// pass the config file's roots, never mod or detected ones. Computed once per scan, plan or
+/// clean, never per item. Other systems get none.
 pub fn safe_configured_roots(roots: &[String]) -> Vec<PathBuf> {
-    let h = home();
-    roots
-        .iter()
-        .filter_map(|raw| {
-            let expanded = expand(raw);
-            let canon = std::fs::canonicalize(&expanded).ok()?;
-            if !canon.is_dir() || !is_safe_external_root(&canon, &h) {
-                return None;
-            }
-            Some(canon)
-        })
-        .collect()
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // The sealed system volume and its data volume both count as the boot disk.
+        let boot: Vec<u64> = ["/", "/System/Volumes/Data"].iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.dev()).collect();
+        if boot.is_empty() {
+            return vec![];
+        }
+        let lower = |x: &Path| PathBuf::from(x.to_string_lossy().to_lowercase());
+        let hl = lower(&home());
+        roots
+            .iter()
+            .filter_map(|raw| {
+                let canon = std::fs::canonicalize(expand(raw)).ok()?;
+                let md = std::fs::metadata(&canon).ok()?;
+                let cl = lower(&canon);
+                // A home on an external disk is governed by the home checks, not this.
+                let near_home = hl.starts_with(&cl) || cl.starts_with(&hl);
+                (md.is_dir() && !near_home && on_external_volume(&canon, md.dev(), &boot)).then_some(canon)
+            })
+            .collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = roots;
+        vec![]
+    }
 }
 
 /// The floor. In danger mode a few checks loosen; the rest always hold.
@@ -323,30 +330,13 @@ pub fn floor_check(item: &Item, rule_kind: Option<RuleKind>, rule_system: bool, 
     floor_check_inner(item, rule_kind, rule_system, false, mode, &[])
 }
 
-/// The floor with explicitly configured user dev roots outside `$HOME`.
-pub fn floor_check_with_roots(
-    item: &Item,
-    rule_kind: Option<RuleKind>,
-    rule_system: bool,
-    mode: RiskLevel,
-    allowed_roots: &[PathBuf],
-) -> Result<Vec<String>, String> {
-    floor_check_inner(item, rule_kind, rule_system, false, mode, allowed_roots)
+/// The floor for an item and the rule that found it (what `clean` uses). `allowed_roots` must
+/// come from `safe_configured_roots`.
+pub fn floor_check_rule(item: &Item, rule: Option<&crate::catalog::Rule>, mode: RiskLevel, allowed_roots: &[PathBuf]) -> Result<Vec<String>, String> {
+    floor_check_inner(item, rule.map(|r| r.kind), rule.map_or(false, |r| r.system), bundle_exception(item, rule), mode, allowed_roots)
 }
 
-/// The floor for an item and the rule that found it (what `clean` uses).
-pub fn floor_check_rule(item: &Item, rule: Option<&crate::catalog::Rule>, mode: RiskLevel) -> Result<Vec<String>, String> {
-    floor_check_inner(item, rule.map(|r| r.kind), rule.map_or(false, |r| r.system), bundle_exception(item, rule), mode, &[])
-}
-
-fn floor_check_inner(
-    item: &Item,
-    rule_kind: Option<RuleKind>,
-    rule_system: bool,
-    in_bundle_ok: bool,
-    mode: RiskLevel,
-    allowed_roots: &[PathBuf],
-) -> Result<Vec<String>, String> {
+fn floor_check_inner(item: &Item, rule_kind: Option<RuleKind>, rule_system: bool, in_bundle_ok: bool, mode: RiskLevel, allowed_roots: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut warnings = vec![];
     let only_under = clean_only_under().transpose()?;
     if only_under.is_some() && item.path.contains("://") {
@@ -396,6 +386,20 @@ fn floor_check_inner(
     let user_cache = crate::util::darwin_user_cache_dir().and_then(|c| std::fs::canonicalize(c).ok());
     let inside_tmp = (p.starts_with(&tmp) && p != tmp) || user_cache.as_ref().map_or(false, |c| p.starts_with(c) && &p != c);
     if !(inside_home || inside_tmp || rule_system) {
+        // The one exception: inside a root the user configured on an external volume
+        // (`safe_configured_roots`), standard mode cleans as it does in home. Only an exact
+        // prefix allows; the depth refusal, like every refusal, compares lowercased.
+        let depth_under = |r: &PathBuf| pl.strip_prefix(lower(r)).ok().map(|rel| rel.components().count());
+        if allowed_roots.iter().any(|r| depth_under(r).map_or(false, |d| d < 2)) {
+            return Err("too close to a configured dev root".into());
+        }
+        let in_root = allowed_roots.iter().any(|r| p.starts_with(r));
+        if !in_root && mode < RiskLevel::Danger {
+            if p.starts_with("/Volumes") {
+                return Err("on an external volume, outside your roots (add the folder that holds it with `poo roots add`, or pass --dangerously-include-protected)".into());
+            }
+            return Err("outside your home and temp folders (needs --dangerously-include-protected)".into());
+        }
         let ps = p.to_string_lossy();
         let under_usr = pl.starts_with("/usr") && !pl.starts_with("/usr/local");
         if CRITICAL.iter().any(|c| pl == lower(Path::new(c)))
@@ -405,31 +409,7 @@ fn floor_check_inner(
         {
             return Err("a system folder poo never deletes".into());
         }
-        // Explicitly configured dev roots outside `$HOME` (e.g. an external SSD) are cleanable
-        // in standard mode, subject to the same depth and protected-path checks as `$HOME`.
-        let matched_root = allowed_roots.iter().find(|r| {
-            is_safe_external_root(r, &h) && (p.starts_with(r) || pl.starts_with(lower(r)))
-        });
-        if let Some(root) = matched_root {
-            let rl = lower(root);
-            if p == *root || pl == rl {
-                return Err("that is a configured dev root".into());
-            }
-            let depth = pl.strip_prefix(&rl).map(|rel| rel.components().count()).unwrap_or(0);
-            if depth < 2 {
-                return Err("too close to a configured dev root".into());
-            }
-            // Case-exact match required to allow (matching home rule above).
-            if !p.starts_with(root) {
-                if mode < RiskLevel::Danger {
-                    return Err("outside your home, temp and configured root folders (add its root with `poo roots add`, or pass --dangerously-include-protected)".into());
-                }
-                warnings.push(format!("outside your home folder: {}", ps));
-            }
-        } else {
-            if mode < RiskLevel::Danger {
-                return Err("outside your home, temp and configured root folders (add its root with `poo roots add`, or pass --dangerously-include-protected)".into());
-            }
+        if !in_root {
             warnings.push(format!("outside your home folder: {}", ps));
         }
     }
@@ -1109,17 +1089,7 @@ const PROBE_TIMEOUT_SECS: u64 = 30;
 /// Why `clean` would refuse an item before looking at the moment (running processes,
 /// guards, probes): report-only, the tier limit, each risk against the mode, and the floor.
 /// Plans use it too, so a plan lists only what `clean` with the same flags would clean.
-pub fn admit_static(item: &Item, cat: &Catalog, mode: RiskLevel, max_tier: Option<Tier>) -> Result<Vec<String>, String> {
-    admit_static_with_roots(item, cat, mode, max_tier, &[])
-}
-
-pub fn admit_static_with_roots(
-    item: &Item,
-    cat: &Catalog,
-    mode: RiskLevel,
-    max_tier: Option<Tier>,
-    allowed_roots: &[PathBuf],
-) -> Result<Vec<String>, String> {
+pub fn admit_static(item: &Item, cat: &Catalog, mode: RiskLevel, max_tier: Option<Tier>, allowed_roots: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut warnings = vec![];
     // Report-only items are never cleaned, in any mode.
     if item.report_only || cat.rule(&item.rule).map_or(false, |r| r.report_only) {
@@ -1147,15 +1117,7 @@ pub fn admit_static_with_roots(
             warnings.push(format!("{}: {}", r.tag, r.message));
         }
     }
-    let rule = cat.rule(&item.rule);
-    warnings.extend(floor_check_inner(
-        item,
-        rule.map(|r| r.kind),
-        rule.map_or(false, |r| r.system),
-        bundle_exception(item, rule),
-        mode,
-        allowed_roots,
-    )?);
+    warnings.extend(floor_check_rule(item, cat.rule(&item.rule), mode, allowed_roots)?);
     Ok(warnings)
 }
 
@@ -1191,7 +1153,7 @@ pub fn admit(item: &Item, cat: &Catalog, opts: &CleanOptions, procs_list: &[Proc
             }
         }
     }
-    let mut warnings = admit_static_with_roots(item, cat, opts.mode, opts.max_tier, &opts.allowed_roots)?;
+    let mut warnings = admit_static(item, cat, opts.mode, opts.max_tier, &opts.allowed_roots)?;
     // Nobody picked it: the limit holds whatever mode was asked for, warm included.
     if let (true, Some(limit)) = (opts.unattended, opts.max_tier) {
         if item.tier.rank() > limit.rank() {
@@ -1438,6 +1400,29 @@ fn snapshot_hint_for(listing: &str) -> Option<String> {
             crate::util::plural(n as u64, "local Time Machine snapshot")
         )
     })
+}
+
+#[cfg(test)]
+#[test]
+fn external_volume_roots_are_folders_on_a_non_boot_volume() {
+    let (boot, ext) = (16777229, 16777240);
+    let on = |p: &str, dev| on_external_volume(Path::new(p), dev, &[boot]);
+    assert!(on("/Volumes/Storage/dev", ext));
+    assert!(on("/Volumes/Storage/dev/apps", ext));
+    // The boot disk under another name, or a folder made under /Volumes while nothing is mounted.
+    assert!(!on("/Volumes/Storage/dev", boot));
+    assert!(!on("/Volumes/Macintosh HD/Users/me/dev", boot));
+    // The volume itself, /Volumes, and anything else outside home.
+    assert!(!on("/Volumes/Storage", ext));
+    assert!(!on("/Volumes", ext));
+    assert!(!on("/", ext));
+    for p in ["/opt/dev", "/usr/local/dev", "/private/var/dev", "/Library/dev", "/Users/Shared/dev"] {
+        assert!(!on(p, ext), "{}", p);
+    }
+    // Exact case, no `..`, absolute only.
+    assert!(!on("/volumes/Storage/dev", ext));
+    assert!(!on("/Volumes/Storage/../../opt/dev", ext));
+    assert!(!on("Volumes/Storage/dev", ext));
 }
 
 #[cfg(test)]

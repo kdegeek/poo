@@ -404,7 +404,7 @@ impl Default for TelemetryConfig {
 
 /// Every setting with its default and a plain explanation, for `poo config keys`.
 pub const KEYS: &[(&str, &str)] = &[
-    ("roots", "Folders poo walks for projects. Empty: auto-detected (~/dev, ~/Developer, ~/code...)."),
+    ("roots", "Folders poo walks for projects. Empty: auto-detected (~/dev, ~/Developer, ~/code...). One on an external drive (/Volumes/...) cleans like one in home."),
     ("disabled_rules / disabled_mods / disabled_guards", "Turned-off rules, mods and guards. Prefer `poo rules disable --tag <pack>`."),
     ("rule_overrides.<id>.<field>", "Change any field of a built-in rule: warm_days, idle_days, bucket, enabled, tier..."),
     ("bucket / bucket_overrides.<id>", "Add buckets or rename, recolor, reorder or hide built-in ones."),

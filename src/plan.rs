@@ -82,33 +82,30 @@ pub struct PlanResult {
     pub items: Vec<Item>,
 }
 
-/// What the clean that follows a plan accepts: its mode, tier limit, and explicitly
-/// configured external dev roots. A plan keeps only items `clean` would admit with the
-/// same flags, so its total is what that clean frees.
-#[derive(Debug, Clone)]
-pub struct Admission {
+/// What the clean that follows a plan accepts: its mode, tier limit and the user's roots on
+/// external volumes. A plan keeps only items `clean` would admit with the same flags, so its
+/// total is what that clean frees.
+#[derive(Debug, Clone, Copy)]
+pub struct Admission<'a> {
     pub mode: RiskLevel,
     pub max_tier: Option<Tier>,
-    pub allowed_roots: Vec<std::path::PathBuf>,
+    /// From `clean::safe_configured_roots`; `ops::make_plan` fills it from the config.
+    pub allowed_roots: &'a [std::path::PathBuf],
 }
 
-impl Default for Admission {
+impl Default for Admission<'_> {
     /// `poo clean --plan` without flags: risk-free items up to `warm`.
     fn default() -> Self {
-        Self { mode: RiskLevel::Standard, max_tier: Some(Tier::Warm), allowed_roots: vec![] }
+        Self { mode: RiskLevel::Standard, max_tier: Some(Tier::Warm), allowed_roots: &[] }
     }
 }
 
-impl Admission {
+impl Admission<'_> {
     pub fn mode(mode: RiskLevel) -> Self {
         Self { mode, ..Default::default() }
     }
-    pub fn with_roots(mut self, allowed_roots: Vec<std::path::PathBuf>) -> Self {
-        self.allowed_roots = allowed_roots;
-        self
-    }
     pub fn admits(&self, cat: &Catalog, i: &Item) -> bool {
-        crate::clean::admit_static_with_roots(i, cat, self.mode, self.max_tier, &self.allowed_roots).is_ok()
+        crate::clean::admit_static(i, cat, self.mode, self.max_tier, self.allowed_roots).is_ok()
     }
 }
 
@@ -210,15 +207,12 @@ pub fn drop_nested(items: Vec<Item>) -> Vec<Item> {
         .collect()
 }
 
-pub fn summaries(cat: &Catalog, report: &Report) -> Vec<PlanSummary> {
-    summaries_with_roots(cat, report, &[])
-}
-
-pub fn summaries_with_roots(cat: &Catalog, report: &Report, allowed_roots: &[std::path::PathBuf]) -> Vec<PlanSummary> {
+/// Each plan's total as a plain `clean --plan` would free it; `allowed_roots` as in `Admission`.
+pub fn summaries(cat: &Catalog, report: &Report, allowed_roots: &[std::path::PathBuf]) -> Vec<PlanSummary> {
+    let adm = Admission { allowed_roots, ..Default::default() };
     cat.plans
         .iter()
         .map(|p| {
-            let adm = Admission::default().with_roots(allowed_roots.to_vec());
             let r = evaluate(p, report, &Filter::default(), None, cat, adm);
             PlanSummary {
                 id: p.id.clone(),

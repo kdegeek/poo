@@ -14,17 +14,20 @@ use std::path::{Path, PathBuf};
 pub struct Ctx {
     pub cfg: Config,
     pub cat: Catalog,
+    /// `cfg.roots` on external volumes (`clean::safe_configured_roots`), for plans. A clean
+    /// computes its own when it starts.
+    pub allowed_roots: Vec<PathBuf>,
 }
 
 impl Ctx {
     pub fn load() -> Result<Ctx> {
         let cfg = Config::load()?;
         let cat = catalog::load(&cfg);
-        Ok(Ctx { cfg, cat })
+        let allowed_roots = crate::clean::safe_configured_roots(&cfg.roots);
+        Ok(Ctx { cfg, cat, allowed_roots })
     }
     pub fn reload(&mut self) -> Result<()> {
-        self.cfg = Config::load()?;
-        self.cat = catalog::load(&self.cfg);
+        *self = Ctx::load()?;
         Ok(())
     }
 }
@@ -89,8 +92,7 @@ const IDS_FRESH_SECS: i64 = 120;
 
 /// Re-applies classification-independent changes (plans) to a cached report after config edits.
 pub fn refresh_plans(ctx: &Ctx, r: &mut Report) {
-    let allowed = crate::clean::safe_configured_roots(&ctx.cfg.roots);
-    r.plans = plan::summaries_with_roots(&ctx.cat, r, &allowed);
+    r.plans = plan::summaries(&ctx.cat, r, &ctx.allowed_roots);
 }
 
 pub fn overview(r: &Report) -> Value {
@@ -177,7 +179,7 @@ pub fn resolve_ids(r: &Report, keys: &[String]) -> Result<Vec<Item>> {
 
 /// A plan as `clean` would run it with `adm` (mode and tier limit): items it would refuse
 /// are left out, so the plan's total is what that clean frees.
-pub fn make_plan(ctx: &Ctx, r: &Report, id: &str, target: Option<u64>, f: &Filter, mut adm: plan::Admission) -> Result<PlanResult> {
+pub fn make_plan(ctx: &Ctx, r: &Report, id: &str, target: Option<u64>, f: &Filter, adm: plan::Admission) -> Result<PlanResult> {
     let p = ctx.cat.plan(id).ok_or_else(|| {
         anyhow!("unknown plan `{}`; plans: {}", id, ctx.cat.plans.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", "))
     })?;
@@ -185,9 +187,7 @@ pub fn make_plan(ctx: &Ctx, r: &Report, id: &str, target: Option<u64>, f: &Filte
     if target.is_some() {
         p.greedy = true;
     }
-    if adm.allowed_roots.is_empty() && !ctx.cfg.roots.is_empty() {
-        adm.allowed_roots = crate::clean::safe_configured_roots(&ctx.cfg.roots);
-    }
+    let adm = plan::Admission { allowed_roots: &ctx.allowed_roots, ..adm };
     Ok(plan::evaluate(&p, r, f, target, &ctx.cat, adm))
 }
 
