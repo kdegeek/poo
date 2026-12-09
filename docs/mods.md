@@ -167,7 +167,7 @@ Every item carries `risks`. Each risk names the mode that may clean it anyway:
 |---|---|---|
 | `safe` | (default) | items without risks; plans and schedules only ever use this |
 | `in-use` | `--include-in-use` | `recent`, `agent-active`, `review`, `whole-checkout`, `dirty` (poo stashes the real changes first, never build output) |
-| `dangerous` | `--dangerously-include-protected` | `build-running`, `app-running`, `data`, `protected`, `unreachable-commits` (saved to a `poo/<name>` branch first), paths outside your home folder except system trees |
+| `dangerous` | `--dangerously-include-protected` | `build-running`, `app-running`, `data`, `protected`, `unreachable-commits` (saved to a `poo/<name>` branch first), paths outside your home folder except system trees (your own `roots` on an external drive need no flag) |
 
 Status labels people see: junk, unused (cold), idle, in use (warm), active now (hot), check
 first (review), kept (protected).
@@ -369,7 +369,7 @@ agent = "codex"
 
 ```toml
 # ~/.config/poo/config.toml
-roots = ["~/dev", "~/Developer"]
+roots = ["~/dev", "~/Developer"]   # a root on an external drive (/Volumes/SSD/dev) cleans like one in home
 disabled_rules = ["system.downloads-installers"]
 disabled_mods = []
 
